@@ -1,8 +1,50 @@
 {
     "remote_url": "https://github.com/Hell-Pike01/GitHub-Interface-App.git",
     "ignored_assets": [
-        "STANDALONE_GIT_HANDLER.exe"
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod02_importers.pyc",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod03_ctypes.pyc",
+        "build/STANDALONE_GIT_HANDLER/base_library.zip",
+        "build/STANDALONE_GIT_HANDLER/PYZ-00.pyz",
+        "build/STANDALONE_GIT_HANDLER/EXE-00.toc",
+        "build/STANDALONE_GIT_HANDLER/STANDALONE_GIT_HANDLER.pkg",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod01_archive.pyc",
+        "build/STANDALONE_GIT_HANDLER/warn-STANDALONE_GIT_HANDLER.txt",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod04_pywin32.pyc",
+        "build/STANDALONE_GIT_HANDLER/PYZ-00.toc",
+        "build/STANDALONE_GIT_HANDLER/localpycs/struct.pyc",
+        "build/STANDALONE_GIT_HANDLER/xref-STANDALONE_GIT_HANDLER.html",
+        "dist/STANDALONE_GIT_HANDLER.exe",
+        "build/STANDALONE_GIT_HANDLER/Analysis-00.toc",
+        "STANDALONE_GIT_HANDLER.exe",
+        "build/STANDALONE_GIT_HANDLER/PKG-00.toc"
     ],
     "author_name": "Hell_Pike",
-    "author_email": "understandingcaptainjack@gmail.com"
+    "author_email": "understandingcaptainjack@gmail.com",
+    "session_asset_states": {
+        ".gitignore": "checked",
+        ".git_ui_local_config.json": "checked",
+        "build.py": "checked",
+        "STANDALONE_GIT_HANDLER.exe": "unchecked",
+        "STANDALONE_GIT_HANDLER.py": "checked",
+        "STANDALONE_GIT_HANDLER.spec": "checked",
+        "build/STANDALONE_GIT_HANDLER/Analysis-00.toc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/base_library.zip": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/EXE-00.toc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/PKG-00.toc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/PYZ-00.pyz": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/PYZ-00.toc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/STANDALONE_GIT_HANDLER.pkg": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/warn-STANDALONE_GIT_HANDLER.txt": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/xref-STANDALONE_GIT_HANDLER.html": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod01_archive.pyc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod02_importers.pyc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod03_ctypes.pyc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/localpycs/pyimod04_pywin32.pyc": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/localpycs/struct.pyc": "unchecked",
+        "dist/STANDALONE_GIT_HANDLER.exe": "unchecked",
+        "dist": "unchecked",
+        "build": "unchecked",
+        "build/STANDALONE_GIT_HANDLER": "unchecked",
+        "build/STANDALONE_GIT_HANDLER/localpycs": "unchecked"
+    }
 }

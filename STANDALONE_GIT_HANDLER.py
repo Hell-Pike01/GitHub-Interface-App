@@ -1,3 +1,4 @@
+# STANDALONE_GIT_HANDLER.py
 import os
 import sys
 import subprocess
@@ -36,9 +37,12 @@ class GitOperativeUI:
         self.active_operation = None
         self.output_queue = queue.Queue()
         
-        # Intent Staging Arrays
+        # Intent Staging Arrays & Session Memory
         self.pending_adds = set()
         self.pending_ignores = set()
+        self.session_asset_states = {}
+        self.MAX_FILE_SIZE = 99 * 1024 * 1024 # 99 MB hard limit
+        self.is_refreshing_tree = False
 
         # Directory Targeting Array - Top Section (Global)
         dir_frame = tk.Frame(master, bg="#1e1e1e")
@@ -148,6 +152,27 @@ class GitOperativeUI:
             relief=tk.RAISED, 
             bd=2
         ).pack(side=tk.LEFT, padx=5)
+
+        # Target URL Display
+        tk.Label(
+            self.timeline_frame, 
+            text=" | Target URL:", 
+            bg="#1e1e1e", 
+            fg="#cccccc", 
+            font=("Arial", 10, "bold")
+        ).pack(side=tk.LEFT, padx=(10, 5))
+
+        self.url_var = tk.StringVar(value="[UNASSIGNED]")
+        self.url_entry = tk.Entry(
+            self.timeline_frame, 
+            textvariable=self.url_var, 
+            bg="#333333", 
+            fg="#5599ff", 
+            font=("Courier", 9), 
+            state='readonly', 
+            width=55
+        )
+        self.url_entry.pack(side=tk.LEFT, padx=5)
 
         # Split Interface: Asset Tree (Left) | Command Matrix (Right)
         self.paned_window = tk.PanedWindow(master, orient=tk.HORIZONTAL, bg="#1e1e1e", bd=0, sashwidth=6)
@@ -299,57 +324,105 @@ class GitOperativeUI:
         self.load_local_config()
         self.log_output("Awaiting input...\n" + "="*50 + "\n")
 
-        # Start Telemetry Polling
+        # Start Telemetry Polling and Auto-Save Routine
         self.poll_queue()
+        self.auto_save_routine()
 
     # --- Asset Tracking Tree Protocols ---
 
-    def refresh_asset_tree(self):
-        self.enforce_pending_asset_changes()
-        self.check_for_new_assets()
-        self.tree.delete(*self.tree.get_children())
+    def _enforce_standard_ignores(self):
+        gitignore_path = os.path.join(self.current_working_dir, ".gitignore")
+        standard_ignores = [".venv/", "venv/", "env/", "__pycache__/"]
+        existing_ignores = []
         
-        ignored_files = set()
+        if os.path.exists(gitignore_path):
+            with open(gitignore_path, "r", encoding="utf-8") as f:
+                existing_ignores = [line.strip() for line in f.readlines()]
+        
+        appended = False
+        with open(gitignore_path, "a", encoding="utf-8") as f:
+            for ig in standard_ignores:
+                if ig not in existing_ignores and ig.rstrip('/') not in existing_ignores:
+                    f.write(f"\n{ig}")
+                    appended = True
+                    
+        if appended:
+            self.log_output("Standard virtual environment perimeters enforced in .gitignore.\n", ("yellow",))
+
+    def refresh_asset_tree(self):
+        if getattr(self, 'is_refreshing_tree', False):
+            return
+        self.is_refreshing_tree = True
+        
+        self._enforce_standard_ignores()
+        self.enforce_pending_asset_changes()
+        
+        self.tree.delete(*self.tree.get_children())
+        self.tree.insert("", "end", text="[*] Reconnaissance in progress... Standby.", iid="loading_node")
+        
+        threading.Thread(target=self._async_reconnaissance, daemon=True).start()
+
+    def _async_reconnaissance(self):
         try:
-            out = subprocess.check_output(
-                ["git", "ls-files", "--ignored", "--exclude-standard", "--others"], 
-                cwd=self.current_working_dir, 
-                text=True, 
+            process = subprocess.Popen(
+                ["git", "ls-files", "--others", "--exclude-standard"],
+                cwd=self.current_working_dir,
+                stdout=subprocess.PIPE,
+                text=True,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
-            ignored_files = set([f.strip() for f in out.splitlines() if f.strip()])
-        except Exception:
-            pass
-
-        # Merge JSON ledger with Git telemetry
-        json_ignored = set(self.local_settings.get("ignored_assets", []))
-        ignored_files.update(json_ignored)
-
-        nodes = {self.current_working_dir: ""}
-        
-        for root, dirs, files in os.walk(self.current_working_dir):
-            if '.git' in dirs:
-                dirs.remove('.git')
-                
-            parent_id = nodes[root]
+            out, _ = process.communicate()
+            new_files = [f.strip() for f in out.split('\n') if f.strip()]
             
-            for d in dirs:
-                path = os.path.join(root, d)
-                rel_path = os.path.relpath(path, self.current_working_dir).replace('\\', '/')
+            if new_files:
+                self.output_queue.put(("NEW_ASSETS_DETECTED", new_files))
+                return
+
+            self._execute_tree_build()
+        except Exception as e:
+            self.output_queue.put(("ERROR", f"Reconnaissance failed: {str(e)}"))
+            self.is_refreshing_tree = False
+
+    def _execute_tree_build(self):
+        try:
+            ignored_files = set()
+            try:
+                out = subprocess.check_output(
+                    ["git", "ls-files", "--ignored", "--exclude-standard", "--others"], 
+                    cwd=self.current_working_dir, 
+                    text=True, 
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+                )
+                ignored_files = set([f.strip() for f in out.splitlines() if f.strip()])
+            except Exception:
+                pass
+
+            json_ignored = set(self.local_settings.get("ignored_assets", []))
+            ignored_files.update(json_ignored)
+
+            walk_results = []
+            blacklisted_dirs = {'.git', '.venv', 'venv', 'env', '__pycache__'}
+            
+            for root, dirs, files in os.walk(self.current_working_dir):
+                # Actively sever blacklisted directories from the search path
+                dirs[:] = [d for d in dirs if d not in blacklisted_dirs]
                 
-                # Default folders to checked visually, children dictate actual state
-                node_id = self.tree.insert(parent_id, "end", text=f"■ {d}", open=False, values=(rel_path, "dir", "checked"))
-                nodes[path] = node_id
-                
-            for f in files:
-                path = os.path.join(root, f)
-                rel_path = os.path.relpath(path, self.current_working_dir).replace('\\', '/')
-                
-                is_ignored = rel_path in ignored_files
-                state = "unchecked" if is_ignored else "checked"
-                box = "□" if is_ignored else "■"
-                
-                self.tree.insert(parent_id, "end", text=f"{box} {f}", values=(rel_path, "file", state))
+                processed_files = []
+                for f in files:
+                    path = os.path.join(root, f)
+                    rel_path = os.path.relpath(path, self.current_working_dir).replace('\\', '/')
+                    try:
+                        file_size = os.path.getsize(path)
+                    except OSError:
+                        file_size = 0
+                    processed_files.append((f, rel_path, file_size))
+                    
+                walk_results.append((root, list(dirs), processed_files))
+
+            self.output_queue.put(("TREE_DATA", (ignored_files, walk_results)))
+        except Exception as e:
+            self.output_queue.put(("ERROR", f"Tree build failed: {str(e)}"))
+            self.is_refreshing_tree = False
 
     def on_tree_click(self, event):
         # Interrogate click coordinates. Abort toggle if striking the expansion chevron.
@@ -358,12 +431,17 @@ class GitOperativeUI:
             return
             
         item = self.tree.identify_row(event.y)
-        if not item: return
+        if not item or item == "loading_node": return
         
         values = self.tree.item(item, "values")
         if not values: return
         
         rel_path, item_type, current_state = values
+        
+        if current_state == "disabled":
+            self.log_output(f"DENIED: Asset '{rel_path}' exceeds maximum payload weight (99MB). It cannot be staged.\n", ("red", "bold"))
+            return
+            
         new_state = "checked" if current_state == "unchecked" else "unchecked"
         
         # Update UI recursively and stage intent. No Git commands fired here.
@@ -371,6 +449,9 @@ class GitOperativeUI:
 
     def set_node_state(self, item, state):
         values = list(self.tree.item(item, "values"))
+        if values[2] == "disabled":
+            return
+            
         values[2] = state
         text = self.tree.item(item, "text")
         
@@ -381,7 +462,9 @@ class GitOperativeUI:
         rel_path = values[0]
         item_type = values[1]
         
-        # Stage intent in memory
+        # Stage intent in memory for both files and directories
+        self.session_asset_states[rel_path] = state
+        
         if item_type == "file":
             if state == "unchecked":
                 self.pending_ignores.add(rel_path)
@@ -394,6 +477,17 @@ class GitOperativeUI:
                 self.set_node_state(child, state)
 
     def enforce_pending_asset_changes(self):
+        # Pre-emptive strike against oversized assets. Strictly targets pending additions.
+        for rel_path in list(self.pending_adds):
+            path = os.path.join(self.current_working_dir, rel_path)
+            try:
+                if os.path.getsize(path) >= self.MAX_FILE_SIZE:
+                    self.pending_ignores.add(rel_path)
+                    self.pending_adds.discard(rel_path)
+                    self.session_asset_states[rel_path] = "disabled"
+            except OSError:
+                pass
+
         # Intercept protocol. Fires right before a command executes.
         if not self.pending_adds and not self.pending_ignores:
             return
@@ -442,43 +536,6 @@ class GitOperativeUI:
         self.pending_adds.clear()
         self.pending_ignores.clear()
         self.log_output("Perimeter enforced. Proceeding with operation.\n", ("green",))
-
-    def check_for_new_assets(self):
-        try:
-            process = subprocess.Popen(
-                ["git", "ls-files", "--others", "--exclude-standard"],
-                cwd=self.current_working_dir,
-                stdout=subprocess.PIPE,
-                text=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            )
-            out, _ = process.communicate()
-            new_files = [f.strip() for f in out.split('\n') if f.strip()]
-            
-            if new_files:
-                msg = "New untracked assets detected in the operational zone:\n\n"
-                msg += "\n".join(new_files[:10])
-                if len(new_files) > 10:
-                    msg += f"\n...and {len(new_files) - 10} more."
-                msg += "\n\nAre these files to be committed? (YES to track, NO to ignore)"
-                
-                track = messagebox.askyesno("New Assets Detected", msg)
-                if track:
-                    self.execute_subprocess(["git", "add"] + new_files)
-                else:
-                    gitignore_path = os.path.join(self.current_working_dir, ".gitignore")
-                    ignored_list = self.local_settings.get("ignored_assets", [])
-                    with open(gitignore_path, "a", encoding="utf-8") as f:
-                        for nf in new_files:
-                            anchored_nf = f"/{nf}" if not nf.startswith('/') else nf
-                            f.write(f"\n{anchored_nf}")
-                            if nf not in ignored_list:
-                                ignored_list.append(nf)
-                    self.local_settings["ignored_assets"] = ignored_list
-                    self.save_local_config()
-                    self.log_output("New assets appended to .gitignore and JSON ledger.\n", ("yellow",))
-        except Exception:
-            pass
 
     # --- Custom Tab Logic ---
 
@@ -533,10 +590,11 @@ class GitOperativeUI:
     def build_useful_custom_tab(self, frame):
         commands = [
             ("Save All", self.git_save_all, 'git add . && git commit -m "message" && git push', "Automatically initializes, stages, commits, and pushes all tracked files in one strike.", "Tự động khởi tạo, đưa vào vùng chờ, lưu và đẩy tất cả các tệp đang theo dõi trong một thao tác."),
+            ("Save Differences", self.git_save_differences, 'git commit && git pull --rebase && git push', "Commits checked files, automatically integrates missing server files, and pushes.", "Lưu các tệp đã chọn, tự động tích hợp các tệp máy chủ bị thiếu và đẩy lên."),
             ("Clear Local Changes", self.git_clear_local_changes, "git reset HEAD", "Unstages all added files. Can also undo the last commit without deleting your work.", "Bỏ vùng chờ tất cả các tệp. Có thể hoàn tác bản lưu cuối cùng mà không xóa công việc của bạn."),
             ("Panic Button", self.git_panic_button, "git reset --hard HEAD && git clean -fd", "WARNING: Permanently destroys all uncommitted changes and untracked files.", "CẢNH BÁO: Xóa vĩnh viễn tất cả các thay đổi chưa lưu và các tệp không được theo dõi."),
             ("Force Push", self.git_force_push, "git push --force", "WARNING: Overwrites the remote server timeline with your local timeline.", "CẢNH BÁO: Ghi đè dòng thời gian trên máy chủ từ xa bằng dòng thời gian cục bộ của bạn."),
-            ("Clean Sync", self.git_clean_sync, "git fetch --prune", "Downloads server history and deletes local tracking branches that no longer exist.", "Tải xuống lịch sử máy chủ và xóa các nhánh theo dõi cục bộ không còn tồn tại."),
+            ("Clean Sync", self.git_fetch, "git fetch --prune", "Downloads server history and deletes local tracking branches that no longer exist.", "Tải xuống lịch sử máy chủ và xóa các nhánh theo dõi cục bộ không còn tồn tại."),
             ("Linear Pull", self.git_linear_pull, "git pull --rebase", "Pulls server changes and neatly places your local commits on top to avoid merge clutter.", "Kéo các thay đổi từ máy chủ và đặt gọn gàng các bản lưu cục bộ của bạn lên trên để tránh lộn xộn khi kết hợp.")
         ]
         self.render_command_grid(frame, commands, two_columns=False)
@@ -648,7 +706,7 @@ class GitOperativeUI:
     def build_plumbing_2_tab(self, frame):
         commands = [
             ("Merge-Base", self.git_merge_base, "git merge-base <commit1> <commit2>", "Finds the best common ancestor commit between two branches.", "Tìm bản lưu tổ tiên chung tốt nhất giữa hai nhánh."),
-            ("Read-Tree", self.git_read_tree, "git read-tree <tree>", "Reads tree information directly into the staging index.", "Đọc thông tin cây trực tiếp vào chỉ mục vùng chờ."),
+            ("Read-Tree", self.git_read_tree, "git read-tree <tree>", "Reads tree information trực tiếp vào chỉ mục vùng chờ.", "Đọc thông tin cây trực tiếp vào chỉ mục vùng chờ."),
             ("Rev-List", self.git_rev_list, "git rev-list HEAD", "Lists commit objects in reverse chronological order.", "Liệt kê các đối tượng bản lưu theo thứ tự thời gian đảo ngược."),
             ("Rev-Parse", self.git_rev_parse, "git rev-parse HEAD", "Translates branch names or tags into raw commit hashes.", "Dịch tên nhánh hoặc thẻ thành mã băm bản lưu thô."),
             ("Show-Ref", self.git_show_ref, "git show-ref", "Lists all local references and their corresponding commit hashes.", "Liệt kê tất cả các tham chiếu cục bộ và mã băm bản lưu tương ứng của chúng."),
@@ -749,6 +807,9 @@ class GitOperativeUI:
         else:
             self.log_output("No local settings found. Operating with default parameters.\n", ("cyan",))
         
+        # Restore session memory from JSON ledger
+        self.session_asset_states = self.local_settings.get("session_asset_states", {})
+        
         # Enforce JSON Ledger onto Git Ignore Matrix
         ignored_list = self.local_settings.get("ignored_assets", [])
         if ignored_list:
@@ -773,16 +834,27 @@ class GitOperativeUI:
             self.log_output(f"Enforcing persistent timeline: {saved_branch}\n", ("yellow",))
             self.execute_subprocess(["git", "checkout", saved_branch])
             
+        # Update URL Display
+        saved_url = self.local_settings.get("remote_url", "")
+        self.url_var.set(saved_url if saved_url else "[UNASSIGNED]")
+
         self.refresh_branches()
         self.refresh_asset_tree()
 
     def save_local_config(self):
         local_path = os.path.join(self.current_working_dir, self.local_config_filename)
+        # Burn current session memory into the ledger
+        self.local_settings["session_asset_states"] = self.session_asset_states
         try:
             with open(local_path, 'w', encoding="utf-8") as f:
                 json.dump(self.local_settings, f, indent=4)
         except Exception as e:
             self.log_output(f"WARNING: Failed to write local settings. {str(e)}\n", ("yellow",))
+
+    def auto_save_routine(self):
+        self.save_local_config()
+        # 13000 milliseconds = 13 seconds
+        self.master.after(1300, self.auto_save_routine)
 
     def change_directory(self):
         new_dir = filedialog.askdirectory(
@@ -980,6 +1052,7 @@ class GitOperativeUI:
                 elif msg_type == "ERROR":
                     self.log_output(f"CRITICAL ERROR: {data}\n", ("red", "bold"))
                     self.active_operation = None
+                    self.is_refreshing_tree = False
                     self.log_output("-" * 50 + "\n")
                 elif msg_type == "CONFLICT_DETECTED":
                     self.active_operation = None
@@ -1004,6 +1077,88 @@ class GitOperativeUI:
                     self.log_output("-" * 50 + "\n")
                     self.refresh_branches()
                     self.refresh_asset_tree()
+                elif msg_type == "NEW_ASSETS_DETECTED":
+                    new_files = data
+                    msg = "New untracked assets detected in the operational zone:\n\n"
+                    msg += "\n".join(new_files[:10])
+                    if len(new_files) > 10:
+                        msg += f"\n...and {len(new_files) - 10} more."
+                    msg += "\n\nAre these files to be committed? (YES to track, NO to ignore)"
+                    
+                    track = messagebox.askyesno("New Assets Detected", msg)
+                    if track:
+                        for nf in new_files:
+                            self.session_asset_states[nf] = "checked"
+                        self.execute_subprocess(["git", "add"] + new_files)
+                    else:
+                        gitignore_path = os.path.join(self.current_working_dir, ".gitignore")
+                        ignored_list = self.local_settings.get("ignored_assets", [])
+                        with open(gitignore_path, "a", encoding="utf-8") as f:
+                            for nf in new_files:
+                                anchored_nf = f"/{nf}" if not nf.startswith('/') else nf
+                                f.write(f"\n{anchored_nf}")
+                                if nf not in ignored_list:
+                                    ignored_list.append(nf)
+                        self.local_settings["ignored_assets"] = ignored_list
+                        self.save_local_config()
+                        
+                        for nf in new_files:
+                            self.session_asset_states[nf] = "unchecked"
+                            
+                        self.log_output("New assets appended to .gitignore and JSON ledger.\n", ("yellow",))
+                    
+                    # Resume tree build
+                    threading.Thread(target=self._execute_tree_build, daemon=True).start()
+                elif msg_type == "TREE_DATA":
+                    ignored_files, walk_results = data
+                    self.tree.delete(*self.tree.get_children())
+                    
+                    nodes = {self.current_working_dir: ""}
+                    
+                    def insert_chunk(index):
+                        chunk_size = 50
+                        end_index = min(index + chunk_size, len(walk_results))
+                        
+                        for i in range(index, end_index):
+                            root, dirs, processed_files = walk_results[i]
+                            parent_id = nodes.get(root, "")
+                            
+                            for d in dirs:
+                                path = os.path.join(root, d)
+                                rel_path = os.path.relpath(path, self.current_working_dir).replace('\\', '/')
+                                state = self.session_asset_states.get(rel_path, "checked")
+                                box = "□" if state == "unchecked" else "■"
+                                node_id = self.tree.insert(parent_id, "end", text=f"{box} {d}", open=False, values=(rel_path, "dir", state))
+                                nodes[path] = node_id
+                                
+                            for f, rel_path, file_size in processed_files:
+                                if file_size >= self.MAX_FILE_SIZE:
+                                    state = "disabled"
+                                    box = "☒"
+                                    display_text = f"{box} [OVERSIZED] {f}"
+                                    self.session_asset_states[rel_path] = "disabled"
+                                else:
+                                    is_ignored = rel_path in ignored_files
+                                    if rel_path in self.session_asset_states:
+                                        state = self.session_asset_states[rel_path]
+                                        if state == "disabled":
+                                            state = "unchecked" if is_ignored else "checked"
+                                            self.session_asset_states[rel_path] = state
+                                    else:
+                                        state = "unchecked" if is_ignored else "checked"
+                                        self.session_asset_states[rel_path] = state
+                                        
+                                    box = "□" if state == "unchecked" else "■"
+                                    display_text = f"{box} {f}"
+                                
+                                self.tree.insert(parent_id, "end", text=display_text, values=(rel_path, "file", state))
+                        
+                        if end_index < len(walk_results):
+                            self.master.after(10, insert_chunk, end_index)
+                        else:
+                            self.is_refreshing_tree = False
+                            
+                    insert_chunk(0)
         except queue.Empty:
             pass
         self.master.after(50, self.poll_queue)
@@ -1092,9 +1247,18 @@ class GitOperativeUI:
                 "No remote URL configured in local settings.\n\nEnter the destination URL (e.g., https://github.com/...):"
             )
             if url:
-                self.local_settings["remote_url"] = url.strip()
+                clean_url = url.strip()
+                self.local_settings["remote_url"] = clean_url
+                self.url_var.set(clean_url)
                 self.save_local_config()
-                self.log_output(f"Target coordinates locked in local payload: {self.local_settings['remote_url']}\n", ("cyan",))
+                self.log_output(f"Target coordinates locked in local payload: {clean_url}\n", ("cyan",))
+                
+                # Sync with Git architecture
+                try:
+                    subprocess.run(["git", "remote", "remove", "origin"], cwd=self.current_working_dir, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                    subprocess.run(["git", "remote", "add", "origin", clean_url], cwd=self.current_working_dir, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                except Exception:
+                    pass
             else:
                 return None
         return self.local_settings.get("remote_url")
@@ -1106,12 +1270,24 @@ class GitOperativeUI:
             f"Current URL: {current}\n\nEnter new remote repository URL (leave blank to clear):"
         )
         if url is not None:
+            try:
+                subprocess.run(["git", "remote", "remove", "origin"], cwd=self.current_working_dir, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            except Exception:
+                pass
+
             if url.strip() == "":
                 self.local_settings.pop("remote_url", None)
-                self.log_output("Target coordinates cleared from local payload.\n", ("yellow",))
+                self.url_var.set("[UNASSIGNED]")
+                self.log_output("Target coordinates cleared from local payload and Git architecture.\n", ("yellow",))
             else:
-                self.local_settings["remote_url"] = url.strip()
-                self.log_output(f"Target coordinates updated in local payload: {self.local_settings['remote_url']}\n", ("cyan",))
+                clean_url = url.strip()
+                self.local_settings["remote_url"] = clean_url
+                self.url_var.set(clean_url)
+                self.log_output(f"Target coordinates updated in local payload: {clean_url}\n", ("cyan",))
+                try:
+                    subprocess.run(["git", "remote", "add", "origin", clean_url], cwd=self.current_working_dir, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                except Exception:
+                    pass
             self.save_local_config()
 
     # --- Git Commands (Useful Custom Commands) ---
@@ -1190,6 +1366,80 @@ class GitOperativeUI:
         else:
             self.log_output("Save All aborted. No message provided.\n", ("yellow",))
 
+    def _save_differences_execution(self, message):
+        self.active_operation = "Save Differences"
+        try:
+            # Phase 1: Tactical Snapshot (Commit checked assets)
+            # Note: enforce_pending_asset_changes already staged the checked files.
+            cmd = ["git"]
+            name = self.local_settings.get("author_name")
+            email = self.local_settings.get("author_email")
+            if name and email:
+                cmd.extend(["-c", f"user.name={name}", "-c", f"user.email={email}"])
+            cmd.extend(["commit", "-m", message])
+            
+            self.output_queue.put(("OUTPUT", f"> {' '.join(cmd)}\n"))
+            res = subprocess.run(cmd, cwd=self.current_working_dir, capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            
+            if res.stdout:
+                self.output_queue.put(("OUTPUT", res.stdout))
+            if res.stderr:
+                self.output_queue.put(("OUTPUT", res.stderr))
+                
+            if res.returncode != 0 and "nothing to commit" not in res.stdout.lower() and "nothing to commit" not in res.stderr.lower():
+                self.output_queue.put(("ERROR", res.stderr or res.stdout))
+                return
+
+            url = self.local_settings.get("remote_url")
+            if url:
+                # Phase 2: Silent Integration (Pull Rebase)
+                self.output_queue.put(("OUTPUT", f"> git pull --rebase {url} HEAD\n"))
+                pull_res = subprocess.run(["git", "pull", "--rebase", url, "HEAD"], cwd=self.current_working_dir, capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                
+                if pull_res.stdout:
+                    self.output_queue.put(("OUTPUT", pull_res.stdout))
+                if pull_res.stderr:
+                    self.output_queue.put(("OUTPUT", pull_res.stderr))
+                    
+                if pull_res.returncode != 0:
+                    self.output_queue.put(("ERROR", "Integration failed. You have a hard conflict that requires manual resolution.\n" + pull_res.stderr))
+                    return
+
+                # Phase 3: Network Deployment (Push)
+                self.output_queue.put(("OUTPUT", f"> git push {url} HEAD\n"))
+                push_res = subprocess.run(["git", "push", url, "HEAD"], cwd=self.current_working_dir, capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                
+                if push_res.stdout:
+                    self.output_queue.put(("OUTPUT", push_res.stdout))
+                if push_res.stderr:
+                    self.output_queue.put(("OUTPUT", push_res.stderr))
+                    
+                if push_res.returncode != 0:
+                    self.output_queue.put(("ERROR", push_res.stderr))
+                    return
+
+            self.output_queue.put(("DONE", 0))
+        except subprocess.CalledProcessError as e:
+            self.output_queue.put(("ERROR", e.stderr or e.stdout or str(e)))
+
+    def git_save_differences(self):
+        self.enforce_pending_asset_changes()
+        
+        if self.active_operation:
+            self.log_output(f"COMMAND REJECTED: Operation '{self.active_operation}' is currently active. Await completion.\n", ("red", "bold"))
+            return
+
+        name, email = self.get_or_set_identity()
+        if not name or email is None:
+            self.log_output("Save Differences aborted. Incomplete identity matrix.\n", ("yellow",))
+            return
+
+        message = simpledialog.askstring("Save Differences", "Enter commit message:")
+        if message:
+            threading.Thread(target=self._save_differences_execution, args=(message,), daemon=True).start()
+        else:
+            self.log_output("Save Differences aborted. No message provided.\n", ("yellow",))
+
     def git_clear_local_changes(self):
         if self.active_operation:
             self.log_output(f"COMMAND REJECTED: Operation '{self.active_operation}' is currently active. Await completion.\n", ("red", "bold"))
@@ -1197,8 +1447,8 @@ class GitOperativeUI:
 
         choice = messagebox.askyesnocancel(
             "Clear Local Changes", 
-            "Do you want to undo the last COMMIT as well?\n\n"
-            "YES: Undo the last commit AND unstage all files (Your work is NOT deleted).\n"
+            "Do you want to undo local COMMITS as well?\n\n"
+            "YES: Undo one or more local commits AND unstage files (Your work is NOT deleted).\n"
             "NO: Only unstage currently added files.\n"
             "CANCEL: Abort operation."
         )
@@ -1207,12 +1457,22 @@ class GitOperativeUI:
             if not self.has_commits():
                 self.log_output("No commits exist to undo.\n", ("yellow",))
                 return
+                
+            depth = simpledialog.askinteger(
+                "Dissolve Commits", 
+                "How many recent commits do you want to dissolve?\n\n(Enter 1 to undo just the last commit, 2 for the last two, etc.)", 
+                initialvalue=1, 
+                minvalue=1
+            )
+            if not depth:
+                self.log_output("Clear Local Changes aborted.\n", ("yellow",))
+                return
             
-            # Check if HEAD~1 (parent) exists
+            # Check if HEAD~depth exists
             has_parent = False
             try:
                 res = subprocess.run(
-                    ["git", "rev-parse", "--verify", "HEAD~1"],
+                    ["git", "rev-parse", "--verify", f"HEAD~{depth}"],
                     cwd=self.current_working_dir,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -1223,9 +1483,9 @@ class GitOperativeUI:
                 pass
             
             if has_parent:
-                self.execute_subprocess(["git", "reset", "HEAD~1"])
+                self.execute_subprocess(["git", "reset", f"HEAD~{depth}"])
             else:
-                self.log_output("Root commit detected. Dissolving commit while preserving assets...\n", ("yellow",))
+                self.log_output(f"Target depth {depth} exceeds or equals total timeline length. Dissolving back to root...\n", ("yellow",))
                 threading.Thread(target=self._dissolve_root_commit, daemon=True).start()
                 
         elif choice is False:
@@ -1562,3 +1822,4 @@ if __name__ == "__main__":
     root = tk.Tk()
     app = GitOperativeUI(root)
     root.mainloop()
+# STANDALONE_GIT_HANDLER.py
